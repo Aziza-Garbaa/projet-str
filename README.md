@@ -291,3 +291,75 @@ Le module M6 exploite cette estimation pour déclencher une alerte et
 recommander l'ouverture d'une ligne supplémentaire lorsque cela est
 possible. Les résultats restent toutefois à interpréter en tenant compte
 du caractère simulé des données et des limites de prédiction du modèle.
+
+
+# AI Smart Airport Checkpoint — Contrôle Temps Réel & Ordonnancement (Nœud A)
+
+Ce dépôt contient le module **Systèmes Temps Réel & Ordonnancement** (**Nœud A**) du projet **AI Smart Airport Checkpoint**. Développé en langage C à l'aide des threads POSIX (`pthreads`) et d'horloges monotones haute résolution, il implémente l'exécution concurrente des tâches temps réel et fournit un simulateur déterministe monocœur comparant les politiques **Rate Monotonic (RM)**, **Deadline Monotonic (DM)** et **Earliest Deadline First (EDF)**.
+
+## 📁 Contenu du Dépôt
+
+| Fichier | Jalon | Description |
+| :--- | :--- | :--- |
+| `threads_demo.c` | **Jalon 3** | Prototype temps réel multi-thread POSIX implémentant les tâches périodiques ($T_1, T_2, T_4$) et la tâche sporadique événementielle ($T_3$) avec temporisation sans dérive (`CLOCK_MONOTONIC`) et synchronisation par mutex. |
+| `scheduler_sim.c` | **Jalon 5** | Simulateur d'ordonnancement préemptif monocœur à pas discret ($1\text{ ms}$) comparant **RM**, **DM** et **EDF** sur un hyperpériode de $2000\text{ ms}$ sous Charge Normale ($U = 9,25\%$) et en Test de Stress en Surcharge, incluant le départage par priorité IA. |
+
+## ⚙️ Modélisation des Tâches Temps Réel
+
+Le contrôleur du poste de sécurité gère quatre tâches concurrentes ($T_1$ à $T_4$), caractérisées par leur temps d'exécution pire cas ($C$), leur période ou temps minimal d'inter-arrivée ($T$), et leur échéance relative ($D$) :
+
+| ID Tâche | Nom | Type | $C$ (ms) | $T$ (ms) | $D$ (ms) | Rôle & Criticité |
+| :--- | :--- | :--- | :---: | :---: | :---: | :--- |
+| $T_1$ | `queue_monitor` | Périodique | 20 | 1000 | 1000 | Surveille l'état de la file à $1\text{ Hz}$ et transmet les messages `QUEUE_UPDATE` au module IA (Nœud B). |
+| $T_2$ | `arrival_updater` | Périodique | 15 | 500 | 300 | Actualise le flux d'arrivée des passagers (`pax/min`). Échéance contrainte ($D < T$). |
+| $T_3$ | `decision_maker` | Sporadique | 30 | 1000 (min) | 200 | **Critique :** Déclenchée sur alerte ($\text{temps\_attente} > 15\text{ min}$) pour ouvrir une voie supplémentaire ($\text{max } 6$). |
+| $T_4$ | `system_logger` | Périodique | 25 | 2000 | 2000 | Enregistre un instantané complet et cohérent de l'état du système toutes les 2 secondes. |
+
+### Budget Temporel de Bout en Bout (Chaîne Critique de $200\text{ ms}$)
+
+* **Inférence IA (Nœud B) :** $1,58\text{ ms}$ en moyenne, $4,26\text{ ms}$ au maximum observé (marge de sécurité de $10\text{ ms}$ allouée).
+* **Décision Temps Réel ($T_3$) :** $30\text{ ms}$ de temps d'exécution.
+* **Marge Réseau Restante :** $200 - (10 + 30) = \mathbf{160\text{ ms}}$ disponibles pour les communications TCP entre le Nœud A et le Nœud B.
+
+## 🛠️ Compilation & Exécution
+
+Les deux programmes sont écrits en C standard (C11) avec les API POSIX et se compilent sans modification sous **Linux** et **Windows (MinGW-w64 / MSYS2)**.
+
+### 1. Compiler les exécutables
+
+```bash
+# Compiler le Jalon 3 (Prototype Multi-Thread POSIX)
+gcc -Wall -Wextra -O2 -pthread threads_demo.c -o threads_demo
+
+# Compiler le Jalon 5 (Simulateur d'Ordonnancement RM vs DM vs EDF)
+gcc -Wall -Wextra -O2 scheduler_sim.c -o scheduler_sim
+```
+
+*(Sous Windows PowerShell/CMD avec MinGW, ajoutez l'extension `.exe` aux noms des fichiers de sortie.)*
+
+### 2. Lancer les programmes
+
+```bash
+# Exécuter la démonstration multi-thread en direct (durée : 6 secondes)
+./threads_demo
+
+# Exécuter le simulateur comparatif RM vs DM vs EDF (et sauvegarder les traces)
+./scheduler_sim > m5_results.txt
+```
+
+## 📊 Principaux Résultats Expérimentaux
+
+### 1. Prototype Multi-Thread (`threads_demo.c`)
+
+* **Périodicité sans dérive :** Utilisation de `clock_gettime(CLOCK_MONOTONIC, ...)` et de cibles de réveil absolues avec `nanosleep()` afin d'éviter toute accumulation d'erreurs temporelles.
+* **Gestion événementielle sporadique :** $T_3$ reste bloquée sans consommation CPU sur `pthread_cond_wait()` jusqu'à ce que $T_1$ détecte un temps d'attente estimé $> 15,0\text{ min}$ et envoie un signal via `pthread_cond_signal()`.
+* **Observation de la gigue système (OS Jitter) :** Sous Windows (OS généraliste), un décalage de réveil de $8\text{ à }13\text{ ms}$ est observé en raison de la granularité par défaut de l'horloge système ($15,6\text{ ms}$), illustrant la différence avec un RTOS dédié.
+
+### 2. Étude Comparative des Politiques d'Ordonnancement (`scheduler_sim.c`)
+
+* **Charge Normale ($U = 9,25\%$) :** Largement inférieure à la borne de Liu & Layland ($75,68\%$ pour $n = 4$). **RM, DM et EDF** respectent tous **9 / 9 échéances** (`0 échec`) avec des chronogrammes identiques.
+* **Test de Stress en Surcharge ($U > 100\%$) :**
+  * **Rate Monotonic (RM)** attribue les priorités selon la période $T$ ($T_2 [500\text{ ms}] > T_3 [1000\text{ ms}]$), ignorant l'échéance relative plus stricte de $T_3$ ($200\text{ ms}$) et bloquant l'ouverture d'urgence des voies lors des pics.
+  * **Deadline Monotonic (DM)** attribue les priorités selon l'échéance relative $D$ ($T_3 [200\text{ ms}] > T_2 [300\text{ ms}] > T_1 [1000\text{ ms}] > T_4 [2000\text{ ms}]$), garantissant que $T_3$ préempte immédiatement les tâches moins urgentes lorsque $C_3 < D_3$ ($160\text{ ms} < 200\text{ ms}$).
+  * **Earliest Deadline First (EDF)** ordonnance dynamiquement selon l'échéance absolue la plus proche ($t_{\text{arrivée}} + D$) et utilise la priorité indicative de l'IA (`CRITICAL > HIGH > NORMAL`) uniquement comme critère de départage (*tie-breaker*) en cas d'égalité stricte d'échéance.
+  * **Remarque sur le dépassement lourd ($C_3 > D_3$ à $U = 121\%$) :** Avec la configuration par défaut de `scheduler_sim.c` ($C_3 = 250\text{ ms} > D_3 = 200\text{ ms}$), la préemption de $T_2$ par une tâche en dépassement déclenche l'**effet domino EDF/Priorité** (`2/9` jobs réussis contre `4/9` sous RM), démontrant l'importance d'un contrôle d'admission ou d'un temps d'exécution borné ($C_3 = 160\text{ ms}$, $U = 112\%$).
